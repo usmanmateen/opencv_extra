@@ -2385,6 +2385,36 @@ x = Variable(torch.randn(1, 3, 25))
 conv1d = nn.Conv1d(3, 2, kernel_size=3, padding=0, stride=1, dilation=1, bias=True)
 save_data_and_model("conv1d_bias", x, conv1d)
 
+# Conv and pooling over one spatial axis with different begin and end pads. The PyTorch dynamo exporter
+# writes such pads for a causal convolution (F.pad on the left folded into the Conv) and for
+# Conv1d(padding="same") with an even kernel.
+def save_1d_asymmetric_pads_model(name, op_type, x, output, pads, initializer=[], **attrs):
+    inputs = ["input"] + [t.name for t in initializer]
+    node = onnx.helper.make_node(op_type, inputs, ["output"], pads=pads, **attrs)
+    graph = onnx.helper.make_graph([node], name,
+                                   [onnx.helper.make_tensor_value_info("input", TensorProto.FLOAT, x.shape)],
+                                   [onnx.helper.make_tensor_value_info("output", TensorProto.FLOAT, output.shape)],
+                                   initializer=initializer)
+    model = onnx.helper.make_model(graph, producer_name=name, opset_imports=[onnx.helper.make_opsetid("", 13)])
+    model.ir_version = 7  # opset 13
+    save_data_and_onnx_model(name, x, output, model)
+
+x = np.random.randn(1, 3, 10).astype(np.float32)
+w = np.random.randn(2, 3, 3).astype(np.float32)
+output = F.conv1d(F.pad(torch.from_numpy(x), (4, 0)), torch.from_numpy(w), dilation=2).numpy()
+save_1d_asymmetric_pads_model("conv1d_asymmetric_pads", "Conv", x, output, pads=[4, 0],
+                              initializer=[onnx.numpy_helper.from_array(w, "weight")],
+                              kernel_shape=[3], dilations=[2])
+
+x = np.random.randn(1, 2, 10).astype(np.float32)
+output = F.max_pool1d(F.pad(torch.from_numpy(x), (0, 2), value=-float("inf")), kernel_size=3, stride=1).numpy()
+save_1d_asymmetric_pads_model("maxpool1d_asymmetric_pads", "MaxPool", x, output, pads=[0, 2], kernel_shape=[3])
+
+x = np.random.randn(1, 2, 10).astype(np.float32)
+output = F.avg_pool1d(F.pad(torch.from_numpy(x), (2, 0)), kernel_size=3, stride=1).numpy()
+save_1d_asymmetric_pads_model("averagepool1d_asymmetric_pads", "AveragePool", x, output, pads=[2, 0],
+                              kernel_shape=[3], count_include_pad=1)
+
 class Conv1d(nn.Module):
     def forward(self, x, kernel):
         out = F.conv1d(x, kernel, groups=1)
